@@ -123,8 +123,30 @@ class LiteRtLmFfiClient {
       proxyLib = DynamicLibrary.open(
           '@executable_path/Frameworks/StreamProxy.framework/StreamProxy');
     } else if (Platform.isMacOS) {
-      lib = DynamicLibrary.open('LiteRtLm.framework/LiteRtLm');
+      // Load StreamProxy first to get the RTLD_GLOBAL helper.
       proxyLib = DynamicLibrary.open('StreamProxy.framework/StreamProxy');
+      // Preload companion dylibs with RTLD_GLOBAL so dyld resolves
+      // LiteRtLm's LC_LOAD_DYLIB(@rpath/libGemmaModelConstraintProvider.dylib)
+      // against the already-loaded image. Without this, apps that don't have
+      // the example Podfile post_install script fail with "Library not loaded".
+      final loadGlobal = proxyLib.lookupFunction<
+          Pointer Function(Pointer<Utf8>),
+          Pointer Function(Pointer<Utf8>)>('stream_proxy_load_global');
+      final home = Platform.environment['HOME'] ?? '';
+      final cacheDir = '$home/Library/Caches/flutter_gemma/native/macos_arm64';
+      for (final name in const [
+        'libGemmaModelConstraintProvider.dylib',
+        'libLiteRtMetalAccelerator.dylib',
+        'libLiteRtTopKMetalSampler.dylib',
+      ]) {
+        final fullPath = '$cacheDir/$name';
+        if (File(fullPath).existsSync()) {
+          final pathPtr = fullPath.toNativeUtf8();
+          loadGlobal(pathPtr);
+          calloc.free(pathPtr);
+        }
+      }
+      lib = DynamicLibrary.open('LiteRtLm.framework/LiteRtLm');
     } else if (Platform.isLinux) {
       // Load order matters: libLiteRt.so must be loaded first with
       // RTLD_GLOBAL so libLiteRtLm.so (built with litert_link_capi_so=true)
